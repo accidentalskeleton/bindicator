@@ -40,3 +40,15 @@ def test_installer_copies_license_required_by_package_metadata():
     assert script.index('install -m 0644 "$SRC_DIR/LICENSE" /opt/bindicator/LICENSE') < script.index(
         '/opt/bindicator/.venv/bin/pip install'
     )
+
+
+def test_web_service_permits_mdns_interface_enumeration():
+    root = Path(__file__).resolve().parents[1]
+    unit = (root / "deploy" / "bindicator-web.service").read_text()
+    restrictions = [line.split("=", 1)[1].split() for line in unit.splitlines()
+                    if line.startswith("RestrictAddressFamilies=")]
+    assert len(restrictions) == 1
+    assert set(restrictions[0]) == {"AF_UNIX", "AF_INET", "AF_INET6", "AF_NETLINK"}
+    assert "NoNewPrivileges=true" in unit
+    assert "ProtectSystem=strict" in unit
+    assert "User=bindicator" in unit

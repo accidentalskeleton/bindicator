@@ -13,8 +13,6 @@ import logging
 import os
 import re
 import ssl
-import subprocess
-import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -25,7 +23,7 @@ from ruamel.yaml import YAML
 from .app import DEFAULT_CONFIG, DEFAULT_SECRETS, DEFAULT_STATE_DIR, BindicatorError, load_config, load_secrets
 from .api import BindicatorAPI
 from .bridge_discovery import available_bridges, discover_bridges
-from .bridge_setup import BRIDGE_NAME, _atomic_text, save_bridge_config, save_bridge_key, remove_bridge_config_and_key
+from .bridge_setup import BRIDGE_NAME, _atomic_text, save_bridge_config, save_bridge_key, remove_bridge_config_and_key, rename_bridge_config_and_key
 from .bridges import BridgePool
 from .light_selection import light_capability_label, write_selected_config
 from .setup import _check_no_active_reminder
@@ -418,29 +416,32 @@ class Management:
                     "previous light appearance restored where unchanged."}
 
     def preview(self, body: dict) -> dict:
-        """Run the CLI's bounded, restoring preview; CLI owns run.lock."""
+        """Use the same bounded, restoring engine as collection previews."""
+        from .bin_preview import preview_lights
+        from .controls import is_paused
+
         if set(body) != {"colour", "seconds"}:
             raise ValueError("Expected colour and seconds.")
         colour, seconds = body["colour"], body["seconds"]
-        if type(colour) is not str or colour not in self._config()["colors"]:
+        if type(colour) is not str:
             raise ValueError("Choose a configured colour.")
         if type(seconds) is not int or not 1 <= seconds <= 30:
             raise ValueError("Preview duration must be 1–30 seconds.")
-        cmd = [sys.executable, "-m", "bindicator.cli",
-               "--config", str(self.config),
-               "--secrets-file", str(self.secrets),
-               "--state-dir", str(self.state),
-               "--test", colour, "--seconds", str(seconds)]
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True,
-                                    stdin=subprocess.DEVNULL, timeout=seconds + 30)
-        except subprocess.TimeoutExpired as exc:
-            LOG.error("Lamp preview timed out; check preview restoration and lamps.")
-            raise BindicatorError("Lamp preview timed out; check the service log and lights.") from exc
-        if result.returncode:
-            LOG.warning("Lamp preview refused (exit %s): %s",
-                        result.returncode, result.stderr[-400:])
-            raise BindicatorError("Lamp preview refused; check reminders or service logs.")
+
+        self.state.mkdir(parents=True, exist_ok=True)
+        with (self.state / "run.lock").open("a+") as lock:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise BindicatorError("Bindicator is busy; retry shortly.") from exc
+            app = self.api._app()
+            if colour not in app.config["colors"]:
+                raise ValueError("Choose a configured colour.")
+            if is_paused(self.state):
+                raise BindicatorError("Bindicator is paused; cannot preview lights.")
+            if app.state["lights"] or app.state.get("manual_until"):
+                raise BindicatorError("A reminder is active; preview is unavailable.")
+            preview_lights(app.hue, app.config, [colour], seconds=seconds)
         return {"ok": True, "message": "Preview finished; original lamp state restored where unchanged."}
 
     def api_action(self, action: str, body: dict) -> dict:
@@ -501,7 +502,19 @@ class Management:
                 raise BindicatorError("Bindicator is busy. Try again shortly.") from exc
 
             config = self._config()
-            if action == "delete_bridge":
+            if action == "rename_bridge":
+                if set(body) != {"name", "new_name"} or any(
+                    not isinstance(body[key], str) or not BRIDGE_NAME.fullmatch(body[key])
+                    for key in ("name", "new_name")
+                ):
+                    raise ValueError("Expected current and new Bridge names.")
+                _check_no_active_reminder(self.state)
+                state = self.api.status()
+                if state["indicator_count"] or state["manual_until"]:
+                    raise BindicatorError("An active reminder must be restored before renaming a Bridge.")
+                rename_bridge_config_and_key(self.config, self.secrets, body["name"], body["new_name"])
+                return {"ok": True, "message": f"Renamed Hue Bridge {body['name']} to {body['new_name']}."}
+            elif action == "delete_bridge":
                 if set(body) != {"name"} or not isinstance(body["name"], str):
                     raise ValueError("Expected configured Bridge name.")
                 name = body["name"]
@@ -801,6 +814,7 @@ def make_handler(manager: Management, address: str, port: int, *, allowed_hostna
                     action = {
                         "/manage/mode": "mode", "/manage/pair": "pair",
                         "/manage/bridges/delete": "delete_bridge",
+                        "/manage/bridges/rename": "rename_bridge",
                         "/manage/lights": "lights", "/manage/preview": "preview",
                         "/manage/north-yorkshire": "north_yorkshire",
                         "/manage/north-yorkshire/check": "council_check",

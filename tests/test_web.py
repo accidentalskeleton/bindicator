@@ -58,14 +58,14 @@ def test_update_mode_preserves_calendar_and_comments(tmp_path):
         update_mode(file, "bogus")
 
 
-def test_preview_validates_colour_duration_and_uses_fixed_cli(monkeypatch, tmp_path):
+def test_preview_validates_colour_duration_and_uses_shared_engine(monkeypatch, tmp_path):
     manager = Management(tmp_path / "config.yaml", tmp_path / "secrets.env", tmp_path / "state")
-    monkeypatch.setattr(manager, "_config", lambda: {"colors": {"green": {}, "orange": {}}})
+    app = SimpleNamespace(config={"colors": {"green": {}, "orange": {}}},
+                          state={"lights": {}}, hue=object())
+    monkeypatch.setattr(manager.api, "_app", lambda: app)
     calls = []
-    def fake_run(cmd, **kwargs):
-        calls.append((cmd, kwargs))
-        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
-    monkeypatch.setattr("bindicator.web.subprocess.run", fake_run)
+    monkeypatch.setattr("bindicator.bin_preview.preview_lights",
+                        lambda *args, **kwargs: calls.append((args, kwargs)))
     for payload in ({"colour":"bad","seconds":5}, {"colour":"green","seconds":0},
                     {"colour":"green","seconds":True}, {"colour":"green","seconds":31},
                     {"colour":"green","seconds":5,"extra":1}):
@@ -74,19 +74,53 @@ def test_preview_validates_colour_duration_and_uses_fixed_cli(monkeypatch, tmp_p
     assert not calls
     response = manager.preview({"colour":"orange","seconds":10})
     assert response["ok"] is True
-    assert len(calls) == 1
-    cmd, options = calls[0]
-    assert cmd[-4:] == ["--test", "orange", "--seconds", "10"]
-    assert options["timeout"] == 40
-    assert options["shell"] is not True if "shell" in options else True
+    assert calls == [((app.hue, app.config, ["orange"]), {"seconds": 10})]
+
+
+@pytest.mark.parametrize("state", [{"lights": {"house/light": {}}},
+                                  {"lights": {}, "manual_until": "2099-01-01"}])
+def test_preview_refuses_active_reminders(monkeypatch, tmp_path, state):
+    manager = Management(tmp_path / "config.yaml", tmp_path / "secrets.env", tmp_path / "state")
+    monkeypatch.setattr(manager.api, "_app", lambda: SimpleNamespace(
+        config={"colors": {"green": {}}}, state=state, hue=object()))
+    monkeypatch.setattr("bindicator.bin_preview.preview_lights",
+                        lambda *a, **kw: pytest.fail("Unsafe preview"))
+    with pytest.raises(BindicatorError, match="reminder is active"):
+        manager.preview({"colour":"green","seconds":5})
+
+
+def test_preview_refuses_paused_state(monkeypatch, tmp_path):
+    manager = Management(tmp_path / "config.yaml", tmp_path / "secrets.env", tmp_path / "state")
+    monkeypatch.setattr(manager.api, "_app", lambda: SimpleNamespace(
+        config={"colors": {"green": {}}}, state={"lights": {}}, hue=object()))
+    monkeypatch.setattr("bindicator.controls.is_paused", lambda _: True)
+    monkeypatch.setattr("bindicator.bin_preview.preview_lights",
+                        lambda *a, **kw: pytest.fail("Unsafe preview"))
+    with pytest.raises(BindicatorError, match="paused"):
+        manager.preview({"colour":"green","seconds":5})
+
+
+def test_preview_refuses_busy_lock(monkeypatch, tmp_path):
+    import fcntl
+    manager = Management(tmp_path / "config.yaml", tmp_path / "secrets.env", tmp_path / "state")
+    manager.state.mkdir()
+    monkeypatch.setattr(manager.api, "_app", lambda: pytest.fail("Must acquire lock first"))
+    with (manager.state / "run.lock").open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(BindicatorError, match="busy"):
+            manager.preview({"colour":"green","seconds":5})
 
 
 def test_preview_failure_is_safe(monkeypatch, tmp_path):
     manager = Management(tmp_path / "config.yaml", tmp_path / "secrets.env", tmp_path / "state")
-    monkeypatch.setattr(manager, "_config", lambda: {"colors": {"green": {}}})
-    monkeypatch.setattr("bindicator.web.subprocess.run", lambda *a,**kw: SimpleNamespace(returncode=1,stderr="refused",stdout=""))
+    monkeypatch.setattr(manager.api, "_app", lambda: SimpleNamespace(
+        config={"colors": {"green": {}}}, state={"lights": {}}, hue=object()))
+    def fail(*args, **kwargs):
+        raise BindicatorError("Preview refused")
+    monkeypatch.setattr("bindicator.bin_preview.preview_lights", fail)
     with pytest.raises(BindicatorError, match="refused"):
         manager.preview({"colour":"green","seconds":5})
+
 
 def test_update_colours_and_events_preserves_comments(tmp_path):
     p = tmp_path / "config.yaml"
@@ -1133,3 +1167,21 @@ priority: [blue]
     from bindicator.build_info import display_version
     assert result["application_version"] == display_version()
     assert "coffee" not in result
+
+
+def test_rename_bridge_route_refuses_active_state(tmp_path, monkeypatch):
+    manager = Management(tmp_path / "config.yaml", tmp_path / "secrets.env", tmp_path / "state")
+    monkeypatch.setattr(manager, "_config", lambda: {})
+    monkeypatch.setattr(manager.api, "status", lambda: {"indicator_count": 1, "manual_until": None})
+    with pytest.raises(BindicatorError, match="active reminder"):
+        manager.change("rename_bridge", {"name": "bridge1", "new_name": "house"})
+
+
+def test_rename_bridge_ui():
+    assert '"/manage/bridges/rename"' in HTML
+    assert 'Rename Hue Bridge ' in HTML
+
+
+def test_pairing_suggests_discovered_friendly_name():
+    assert 'x.configured_as||x.suggested_name' in HTML
+    assert 'prompt("Name "+x.name+" ("+x.host+"):"' in HTML

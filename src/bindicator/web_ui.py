@@ -481,7 +481,25 @@ function renderConfiguredBridges(bridges){
    }catch(e){notice("Could not delete Hue Bridge: "+e.message,true);}
    finally{del.disabled=false;}
   };
-  actions.append(del);row.append(info,actions);box.append(row);
+  const rename=node("button","Rename","secondary");rename.type="button";
+  rename.setAttribute("aria-label","Rename Hue Bridge "+bridge.name);
+  rename.onclick=async()=>{
+   const new_name=prompt("New Bridge name (lowercase letters, numbers, underscores):",bridge.name);
+   if(new_name===null||new_name===bridge.name)return;
+   if(!/^[a-z][a-z0-9_]*$/.test(new_name)){notice("Invalid Bridge name.",true);return;}
+   rename.disabled=true;del.disabled=true;
+   try{
+    const result=await request("/manage/bridges/rename",{name:bridge.name,new_name});
+    lamps=lamps.map(x=>x.bridge===bridge.name?{...x,bridge:new_name}:x);
+    configuredLights=configuredLights.map(x=>x.bridge===bridge.name?{...x,bridge:new_name}:x);
+    showSelected(configuredLights,lamps);
+    $("lights").replaceChildren(node("p","Refresh available lights to update this list."));
+    $("discoveredbridges").replaceChildren();
+    await refresh();notice(result.message);
+   }catch(e){notice("Could not rename Hue Bridge: "+e.message,true);}
+   finally{rename.disabled=false;del.disabled=false;}
+  };
+  actions.append(rename,del);row.append(info,actions);box.append(row);
  }
 }
 // A small set of original wheelie-bin illustrations in the council calendar's
@@ -627,7 +645,7 @@ run("discover",async()=>{const box=$("discoveredbridges");box.replaceChildren(no
  if(!bridges.length){box.append(node("p","No Hue Bridges discovered."));return;}
  for(const x of bridges){const row=node("div","","item"),detail=node("div");
  detail.append(node("strong",x.name),node("div",x.host+" · "+x.source,"small"));const btn=node("button","Pair","secondary");
- btn.onclick=async()=>{const name=prompt("Bridge name:",x.configured_as||"bridge1");
+ btn.onclick=async()=>{const name=prompt("Name "+x.name+" ("+x.host+"):",x.configured_as||x.suggested_name||"");
   if(name===null)return;if(!/^[a-z][a-z0-9_]*$/.test(name)){notice("Invalid Bridge name.",true);return;}
   if(!confirm("Press the physical link button on "+x.host+" before continuing."))return;
   btn.disabled=true;try{const r=await request("/manage/pair",{name,host:x.host});notice(r.message);await refresh();}

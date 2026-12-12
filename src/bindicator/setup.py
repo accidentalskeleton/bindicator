@@ -10,7 +10,7 @@ from typing import Callable
 from ruamel.yaml import YAML
 
 from .app import BindicatorError, Hue, load_config
-from .bridge_discovery import available_bridges, discover_bridges
+from .bridge_discovery import available_bridges, discover_bridges, suggested_bridge_name
 from .bridge_setup import BRIDGE_NAME, _atomic_text, save_bridge_config, save_bridge_key
 from .bridges import BridgePool
 from .light_selection import configure_lights, parse_choice
@@ -183,7 +183,8 @@ def guided_setup(
             number = 1
             while f"bridge{number}" in configured:
                 number += 1
-            default_name = f"bridge{number}"
+            default_name = (suggested_bridge_name({k: v for k, v in candidate.items() if k != "configured_as"}, configured)
+                            if candidate.get("friendly_name") else f"bridge{number}")
             name = prompt(
                 f"Name {candidate['host']} (e.g. office/house) [{default_name}]: "
             ).strip().lower() or default_name

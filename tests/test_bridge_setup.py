@@ -75,6 +75,9 @@ def test_mdns_zero_returns_empty_not_failure(monkeypatch):
     import bindicator.bridge_discovery as mdns
 
     class ZC:
+        def __init__(self, *, ip_version):
+            assert ip_version == mdns.IPVersion.V4Only
+
         def __enter__(self):
             return self
 
@@ -254,3 +257,102 @@ def test_sample_secret_placeholder_is_not_treated_as_paired(monkeypatch, tmp_pat
     assert pool.has_key("house") is False
     monkeypatch.setenv("BINDICATOR_HUE_KEY_HOUSE", "0123456789abcdef")
     assert pool.has_key("house") is True
+
+
+
+def test_rename_preserves_pairing_selection_and_other_settings(tmp_path, monkeypatch):
+    from bindicator.bridge_setup import rename_bridge_config_and_key
+    config, secrets = files(tmp_path)
+    monkeypatch.delenv("BINDICATOR_HUE_KEY_STUDIO", raising=False)
+    monkeypatch.setenv("BINDICATOR_HUE_KEY_OFFICE", "old-office-key")
+    rename_bridge_config_and_key(config, secrets, "office", "studio")
+    hue = load_config(config)["hue"]
+    assert list(hue["bridges"]) == ["studio", "house"]
+    assert hue["bridges"]["studio"]["host"] == "192.168.1.180"
+    assert hue["lights"] == [{"bridge": "studio", "id": "26584554-24d6-4d4c-bbad-0ac099f243f2"}]
+    assert "original Office Bridge" in config.read_text()
+    assert 'BINDICATOR_HUE_KEY_STUDIO="old-office-key"' in secrets.read_text()
+    assert "BINDICATOR_HUE_KEY_OFFICE=" not in secrets.read_text()
+    assert "BINDICATOR_ICAL_URL=" in secrets.read_text()
+    assert stat.S_IMODE(secrets.stat().st_mode) == 0o640
+
+
+@pytest.mark.parametrize("name,new_name", [("office", "house"), ("missing", "studio"),
+                                          ("office", "bad/name"), ("office", "office")])
+def test_rename_invalid_does_not_write(tmp_path, name, new_name):
+    from bindicator.bridge_setup import rename_bridge_config_and_key
+    config, secrets = files(tmp_path)
+    before = config.read_bytes(), secrets.read_bytes()
+    with pytest.raises(BindicatorError):
+        rename_bridge_config_and_key(config, secrets, name, new_name)
+    assert (config.read_bytes(), secrets.read_bytes()) == before
+
+
+def test_rename_rolls_back_on_secret_write_failure(tmp_path, monkeypatch):
+    import bindicator.bridge_setup as setup
+    config, secrets = files(tmp_path)
+    monkeypatch.delenv("BINDICATOR_HUE_KEY_STUDIO", raising=False)
+    before = config.read_bytes(), secrets.read_bytes()
+    original = setup._atomic_text
+
+    def fail(path, content, **kwargs):
+        if path == secrets:
+            raise OSError("simulated write failure")
+        original(path, content, **kwargs)
+
+    monkeypatch.setattr(setup, "_atomic_text", fail)
+    with pytest.raises(OSError, match="simulated"):
+        setup.rename_bridge_config_and_key(config, secrets, "office", "studio")
+    assert (config.read_bytes(), secrets.read_bytes()) == before
+
+
+
+def test_friendly_bridge_name_uses_public_local_config(monkeypatch):
+    from unittest.mock import MagicMock
+    from bindicator import bridge_discovery as mdns
+    session = MagicMock()
+    response = session.get.return_value.__enter__.return_value
+    response.status_code = 200
+    response.json.return_value = {"name": "Living Room", "bridgeid": "ECB5FAFFFE8AF947"}
+    monkeypatch.setattr(mdns.requests, "Session", lambda: session)
+    session.__enter__.return_value = session
+    candidate = {"host": "10.77.10.10", "id": "ECB5FAFFFE8AF947"}
+    assert mdns.friendly_bridge_name(candidate) == "Living Room"
+    session.get.assert_called_once_with("https://10.77.10.10/api/config",
+        verify=False, allow_redirects=False, timeout=(2, 2))
+    assert session.trust_env is False
+    for payload in ({"name": "House", "bridgeid": "0000000000000000"},
+                    {"name": "Hue Bridge", "bridgeid": candidate["id"]}, [],
+                    {"name": "bad\nname", "bridgeid": candidate["id"]}):
+        response.json.return_value = payload
+        assert mdns.friendly_bridge_name(candidate) is None
+    response.status_code = 302
+    assert mdns.friendly_bridge_name(candidate) is None
+    assert mdns.friendly_bridge_name({"host": "127.0.0.1"}) is None
+
+
+def test_friendly_discovery_names_and_aliases():
+    from bindicator.bridge_discovery import available_bridges
+    candidates = [
+        {"host": "10.77.10.10", "id": "A", "name": "Hue Bridge - A",
+         "friendly_name": "Living Room", "source": "mDNS"},
+        {"host": "10.77.10.11", "id": "B", "name": "Hue Bridge - B",
+         "friendly_name": "Living Room", "source": "mDNS"},
+        {"host": "10.77.10.12", "id": "C", "name": "Hue Bridge - C", "source": "mDNS"},
+    ]
+    results = available_bridges({}, candidates)
+    assert [r["suggested_name"] for r in results] == ["living_room", "living_room_2", "bridge"]
+    assert results[0]["name"] == "Living Room"
+    configured = {"house": {"host": "10.77.10.10", "id": "A"}}
+    assert available_bridges(configured, candidates)[0]["suggested_name"] == "house"
+    without_friendly = dict(candidates[0])
+    without_friendly.pop("friendly_name")
+    assert available_bridges(configured, [without_friendly])[0]["name"] == "house"
+
+
+def test_friendly_lookup_network_failure_falls_back(monkeypatch):
+    from bindicator import bridge_discovery as mdns
+    def fail():
+        raise mdns.requests.ConnectionError("unavailable")
+    monkeypatch.setattr(mdns.requests, "Session", fail)
+    assert mdns.friendly_bridge_name({"host": "10.77.10.10"}) is None

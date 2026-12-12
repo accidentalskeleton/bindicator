@@ -10,7 +10,7 @@ from typing import Callable
 from ruamel.yaml import YAML
 
 from .app import BindicatorError
-from .bridge_discovery import available_bridges, discover_bridges, bridge_name
+from .bridge_discovery import available_bridges, discover_bridges, bridge_name, suggested_bridge_name
 from .bridges import BridgePool
 
 BRIDGE_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
@@ -179,6 +179,72 @@ def remove_bridge_config_and_key(
     return removed_count
 
 
+def rename_bridge_config_and_key(config_path: Path, secrets_path: Path,
+                                 name: str, new_name: str) -> None:
+    """Rename a named bridge while the caller holds run.lock and state is idle."""
+    from io import StringIO
+    from .app import load_config
+
+    if any(not isinstance(n, str) or not BRIDGE_NAME.fullmatch(n)
+           for n in (name, new_name)) or name == new_name:
+        raise BindicatorError("Choose a different valid lowercase Bridge name.")
+    original = config_path.read_text(encoding="utf-8")
+    validated = load_config(config_path)
+    yaml = YAML(typ="rt")
+    yaml.preserve_quotes = True
+    doc = yaml.load(original)
+    hue = doc["hue"]
+    if validated["hue"].get("_legacy"):
+        raise BindicatorError("Convert legacy single-Bridge configuration before renaming.")
+    bridges = hue["bridges"]
+    if name not in bridges or new_name in bridges:
+        raise BindicatorError("Unknown source Bridge or destination name already in use.")
+
+    old_var = "BINDICATOR_HUE_KEY_" + name.upper()
+    new_var = "BINDICATOR_HUE_KEY_" + new_name.upper()
+    original_secrets = secrets_path.read_text(encoding="utf-8")
+    pattern = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=)")
+    lines = original_secrets.splitlines(keepends=True)
+    matches = [pattern.match(line) for line in lines]
+    source_count = sum(m is not None and m[2] == old_var for m in matches)
+    if any(m is not None and m[2] == new_var for m in matches) or new_var in os.environ:
+        raise BindicatorError("Destination Bridge credential already exists.")
+    if source_count > 1 or (not source_count and old_var in os.environ):
+        raise BindicatorError("Ambiguous or environment-only Bridge credential; no changes made.")
+    new_secrets = "".join(
+        line[:m.start(2)] + new_var + line[m.end(2):]
+        if m is not None and m[2] == old_var else line
+        for line, m in zip(lines, matches)
+    )
+
+    position = list(bridges).index(name)
+    details = bridges[name]
+    comment = bridges.ca.items.pop(name, None)
+    del bridges[name]
+    bridges.insert(position, new_name, details)
+    if comment is not None:
+        bridges.ca.items[new_name] = comment
+    for light in hue.get("lights", []):
+        if light["bridge"] == name:
+            light["bridge"] = new_name
+    if hue.get("legacy_bridge") == name:
+        hue["legacy_bridge"] = new_name
+    out = StringIO()
+    yaml.dump(doc, out)
+
+    _atomic_text(config_path, out.getvalue())
+    try:
+        if new_secrets != original_secrets:
+            _atomic_text(secrets_path, new_secrets, private=True)
+    except BaseException:
+        try:
+            _atomic_text(config_path, original)
+        except Exception as restore_error:
+            raise BindicatorError("Bridge rename rollback failed; inspect local files.") from restore_error
+        raise
+    os.environ.pop(old_var, None)
+
+
 def setup_bridge(
     pool: BridgePool,
     config_path: Path,
@@ -217,7 +283,7 @@ def setup_bridge(
     selected = candidates[index - 1]
     name = selected.get("configured_as")
     if not name:
-        suggestion = f"hue_{index}"
+        suggestion = suggested_bridge_name(selected, pool.bridges)
         name = prompt(f"Name this Bridge [{suggestion}]: ").strip() or suggestion
     if not BRIDGE_NAME.fullmatch(name):
         raise BindicatorError("Invalid Bridge name. Use lowercase letters, digits and _.")
