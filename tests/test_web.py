@@ -1133,3 +1133,16 @@ priority: [blue]
     from bindicator.build_info import display_version
     assert result["application_version"] == display_version()
     assert "coffee" not in result
+
+
+def test_rename_bridge_route_refuses_active_state(tmp_path, monkeypatch):
+    manager = Management(tmp_path / "config.yaml", tmp_path / "secrets.env", tmp_path / "state")
+    monkeypatch.setattr(manager, "_config", lambda: {})
+    monkeypatch.setattr(manager.api, "status", lambda: {"indicator_count": 1, "manual_until": None})
+    with pytest.raises(BindicatorError, match="active reminder"):
+        manager.change("rename_bridge", {"name": "bridge1", "new_name": "house"})
+
+
+def test_rename_bridge_ui():
+    assert '"/manage/bridges/rename"' in HTML
+    assert 'Rename Hue Bridge ' in HTML

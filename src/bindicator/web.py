@@ -25,7 +25,7 @@ from ruamel.yaml import YAML
 from .app import DEFAULT_CONFIG, DEFAULT_SECRETS, DEFAULT_STATE_DIR, BindicatorError, load_config, load_secrets
 from .api import BindicatorAPI
 from .bridge_discovery import available_bridges, discover_bridges
-from .bridge_setup import BRIDGE_NAME, _atomic_text, save_bridge_config, save_bridge_key, remove_bridge_config_and_key
+from .bridge_setup import BRIDGE_NAME, _atomic_text, save_bridge_config, save_bridge_key, remove_bridge_config_and_key, rename_bridge_config_and_key
 from .bridges import BridgePool
 from .light_selection import light_capability_label, write_selected_config
 from .setup import _check_no_active_reminder
@@ -501,7 +501,19 @@ class Management:
                 raise BindicatorError("Bindicator is busy. Try again shortly.") from exc
 
             config = self._config()
-            if action == "delete_bridge":
+            if action == "rename_bridge":
+                if set(body) != {"name", "new_name"} or any(
+                    not isinstance(body[key], str) or not BRIDGE_NAME.fullmatch(body[key])
+                    for key in ("name", "new_name")
+                ):
+                    raise ValueError("Expected current and new Bridge names.")
+                _check_no_active_reminder(self.state)
+                state = self.api.status()
+                if state["indicator_count"] or state["manual_until"]:
+                    raise BindicatorError("An active reminder must be restored before renaming a Bridge.")
+                rename_bridge_config_and_key(self.config, self.secrets, body["name"], body["new_name"])
+                return {"ok": True, "message": f"Renamed Hue Bridge {body['name']} to {body['new_name']}."}
+            elif action == "delete_bridge":
                 if set(body) != {"name"} or not isinstance(body["name"], str):
                     raise ValueError("Expected configured Bridge name.")
                 name = body["name"]
@@ -801,6 +813,7 @@ def make_handler(manager: Management, address: str, port: int, *, allowed_hostna
                     action = {
                         "/manage/mode": "mode", "/manage/pair": "pair",
                         "/manage/bridges/delete": "delete_bridge",
+                        "/manage/bridges/rename": "rename_bridge",
                         "/manage/lights": "lights", "/manage/preview": "preview",
                         "/manage/north-yorkshire": "north_yorkshire",
                         "/manage/north-yorkshire/check": "council_check",

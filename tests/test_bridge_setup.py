@@ -257,3 +257,50 @@ def test_sample_secret_placeholder_is_not_treated_as_paired(monkeypatch, tmp_pat
     assert pool.has_key("house") is False
     monkeypatch.setenv("BINDICATOR_HUE_KEY_HOUSE", "0123456789abcdef")
     assert pool.has_key("house") is True
+
+
+
+def test_rename_preserves_pairing_selection_and_other_settings(tmp_path, monkeypatch):
+    from bindicator.bridge_setup import rename_bridge_config_and_key
+    config, secrets = files(tmp_path)
+    monkeypatch.delenv("BINDICATOR_HUE_KEY_STUDIO", raising=False)
+    monkeypatch.setenv("BINDICATOR_HUE_KEY_OFFICE", "old-office-key")
+    rename_bridge_config_and_key(config, secrets, "office", "studio")
+    hue = load_config(config)["hue"]
+    assert list(hue["bridges"]) == ["studio", "house"]
+    assert hue["bridges"]["studio"]["host"] == "192.168.1.180"
+    assert hue["lights"] == [{"bridge": "studio", "id": "26584554-24d6-4d4c-bbad-0ac099f243f2"}]
+    assert "original Office Bridge" in config.read_text()
+    assert 'BINDICATOR_HUE_KEY_STUDIO="old-office-key"' in secrets.read_text()
+    assert "BINDICATOR_HUE_KEY_OFFICE=" not in secrets.read_text()
+    assert "BINDICATOR_ICAL_URL=" in secrets.read_text()
+    assert stat.S_IMODE(secrets.stat().st_mode) == 0o640
+
+
+@pytest.mark.parametrize("name,new_name", [("office", "house"), ("missing", "studio"),
+                                          ("office", "bad/name"), ("office", "office")])
+def test_rename_invalid_does_not_write(tmp_path, name, new_name):
+    from bindicator.bridge_setup import rename_bridge_config_and_key
+    config, secrets = files(tmp_path)
+    before = config.read_bytes(), secrets.read_bytes()
+    with pytest.raises(BindicatorError):
+        rename_bridge_config_and_key(config, secrets, name, new_name)
+    assert (config.read_bytes(), secrets.read_bytes()) == before
+
+
+def test_rename_rolls_back_on_secret_write_failure(tmp_path, monkeypatch):
+    import bindicator.bridge_setup as setup
+    config, secrets = files(tmp_path)
+    monkeypatch.delenv("BINDICATOR_HUE_KEY_STUDIO", raising=False)
+    before = config.read_bytes(), secrets.read_bytes()
+    original = setup._atomic_text
+
+    def fail(path, content, **kwargs):
+        if path == secrets:
+            raise OSError("simulated write failure")
+        original(path, content, **kwargs)
+
+    monkeypatch.setattr(setup, "_atomic_text", fail)
+    with pytest.raises(OSError, match="simulated"):
+        setup.rename_bridge_config_and_key(config, secrets, "office", "studio")
+    assert (config.read_bytes(), secrets.read_bytes()) == before
