@@ -6,7 +6,7 @@ import threading
 import time
 from typing import Any
 
-from zeroconf import ServiceBrowser, ServiceListener, Zeroconf
+from zeroconf import IPVersion, ServiceBrowser, ServiceListener, Zeroconf
 
 from .app import BindicatorError
 
@@ -57,7 +57,7 @@ def discover_bridges(duration: float = 4.0) -> list[dict[str, str]]:
     """Return mDNS announcements. No Hue cloud call or credentials needed."""
     listener = _HueListener()
     try:
-        with Zeroconf() as zc:
+        with Zeroconf(ip_version=IPVersion.V4Only) as zc:
             browser = ServiceBrowser(zc, SERVICE, listener=listener)
             try:
                 time.sleep(duration)

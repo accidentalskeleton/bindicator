@@ -75,6 +75,9 @@ def test_mdns_zero_returns_empty_not_failure(monkeypatch):
     import bindicator.bridge_discovery as mdns
 
     class ZC:
+        def __init__(self, *, ip_version):
+            assert ip_version == mdns.IPVersion.V4Only
+
         def __enter__(self):
             return self
 
