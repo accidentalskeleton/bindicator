@@ -13,8 +13,6 @@ import logging
 import os
 import re
 import ssl
-import subprocess
-import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -418,29 +416,32 @@ class Management:
                     "previous light appearance restored where unchanged."}
 
     def preview(self, body: dict) -> dict:
-        """Run the CLI's bounded, restoring preview; CLI owns run.lock."""
+        """Use the same bounded, restoring engine as collection previews."""
+        from .bin_preview import preview_lights
+        from .controls import is_paused
+
         if set(body) != {"colour", "seconds"}:
             raise ValueError("Expected colour and seconds.")
         colour, seconds = body["colour"], body["seconds"]
-        if type(colour) is not str or colour not in self._config()["colors"]:
+        if type(colour) is not str:
             raise ValueError("Choose a configured colour.")
         if type(seconds) is not int or not 1 <= seconds <= 30:
             raise ValueError("Preview duration must be 1–30 seconds.")
-        cmd = [sys.executable, "-m", "bindicator.cli",
-               "--config", str(self.config),
-               "--secrets-file", str(self.secrets),
-               "--state-dir", str(self.state),
-               "--test", colour, "--seconds", str(seconds)]
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True,
-                                    stdin=subprocess.DEVNULL, timeout=seconds + 30)
-        except subprocess.TimeoutExpired as exc:
-            LOG.error("Lamp preview timed out; check preview restoration and lamps.")
-            raise BindicatorError("Lamp preview timed out; check the service log and lights.") from exc
-        if result.returncode:
-            LOG.warning("Lamp preview refused (exit %s): %s",
-                        result.returncode, result.stderr[-400:])
-            raise BindicatorError("Lamp preview refused; check reminders or service logs.")
+
+        self.state.mkdir(parents=True, exist_ok=True)
+        with (self.state / "run.lock").open("a+") as lock:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise BindicatorError("Bindicator is busy; retry shortly.") from exc
+            app = self.api._app()
+            if colour not in app.config["colors"]:
+                raise ValueError("Choose a configured colour.")
+            if is_paused(self.state):
+                raise BindicatorError("Bindicator is paused; cannot preview lights.")
+            if app.state["lights"] or app.state.get("manual_until"):
+                raise BindicatorError("A reminder is active; preview is unavailable.")
+            preview_lights(app.hue, app.config, [colour], seconds=seconds)
         return {"ok": True, "message": "Preview finished; original lamp state restored where unchanged."}
 
     def api_action(self, action: str, body: dict) -> dict:
