@@ -645,7 +645,7 @@ run("discover",async()=>{const box=$("discoveredbridges");box.replaceChildren(no
  if(!bridges.length){box.append(node("p","No Hue Bridges discovered."));return;}
  for(const x of bridges){const row=node("div","","item"),detail=node("div");
  detail.append(node("strong",x.name),node("div",x.host+" · "+x.source,"small"));const btn=node("button","Pair","secondary");
- btn.onclick=async()=>{const name=prompt("Bridge name:",x.configured_as||"");
+ btn.onclick=async()=>{const name=prompt("Name "+x.name+" ("+x.host+"):",x.configured_as||x.suggested_name||"");
   if(name===null)return;if(!/^[a-z][a-z0-9_]*$/.test(name)){notice("Invalid Bridge name.",true);return;}
   if(!confirm("Press the physical link button on "+x.host+" before continuing."))return;
   btn.disabled=true;try{const r=await request("/manage/pair",{name,host:x.host});notice(r.message);await refresh();}

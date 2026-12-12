@@ -10,7 +10,7 @@ from typing import Callable
 from ruamel.yaml import YAML
 
 from .app import BindicatorError
-from .bridge_discovery import available_bridges, discover_bridges, bridge_name
+from .bridge_discovery import available_bridges, discover_bridges, bridge_name, suggested_bridge_name
 from .bridges import BridgePool
 
 BRIDGE_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
@@ -283,7 +283,7 @@ def setup_bridge(
     selected = candidates[index - 1]
     name = selected.get("configured_as")
     if not name:
-        suggestion = f"hue_{index}"
+        suggestion = suggested_bridge_name(selected, pool.bridges)
         name = prompt(f"Name this Bridge [{suggestion}]: ").strip() or suggestion
     if not BRIDGE_NAME.fullmatch(name):
         raise BindicatorError("Invalid Bridge name. Use lowercase letters, digits and _.")

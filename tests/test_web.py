@@ -1146,3 +1146,8 @@ def test_rename_bridge_route_refuses_active_state(tmp_path, monkeypatch):
 def test_rename_bridge_ui():
     assert '"/manage/bridges/rename"' in HTML
     assert 'Rename Hue Bridge ' in HTML
+
+
+def test_pairing_suggests_discovered_friendly_name():
+    assert 'x.configured_as||x.suggested_name' in HTML
+    assert 'prompt("Name "+x.name+" ("+x.host+"):"' in HTML
